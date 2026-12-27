@@ -28,7 +28,7 @@ import urllib.parse
 import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Iterator, Optional
+from typing import Iterable, Iterator, Mapping, Optional, Union
 
 __all__ = [
     "register",
@@ -55,7 +55,7 @@ __all__ = [
     "graph",
     "__version__",
 ]
-__version__ = "0.7.2"
+__version__ = "0.7.3"
 
 # The publicly-announced Whisper agent prefix (AS219419), used to liberally recover a
 # /128 from any control-plane envelope shape (Postel: be liberal in what we accept).
@@ -552,10 +552,22 @@ def list_agents(kind: str = "agents", *, key: Optional[str] = None, timeout: int
     return [rec.get("item", rec) if isinstance(rec, dict) else rec for rec in recs]
 
 
+def _names(field: str, value: object) -> list:
+    """The names in a policy list: a list (or any other iterable) of names, or one name."""
+    if isinstance(value, str):
+        value = [value]
+    if isinstance(value, (bytes, bytearray, Mapping)) or not isinstance(value, Iterable):
+        raise WhisperError(f"policy() takes a list of names as {field}, so nothing was sent")
+    names = list(value)
+    if not all(isinstance(n, str) and n.strip() for n in names):
+        raise WhisperError(f"policy() takes a list of names as {field}, and each has to hold a name, so nothing was sent")
+    return names
+
+
 def policy(
     default: Optional[str] = None,
-    allow: Optional[list] = None,
-    block: Optional[list] = None,
+    allow: Union[str, Iterable[str], None] = None,
+    block: Union[str, Iterable[str], None] = None,
     *,
     key: Optional[str] = None,
     timeout: int = 60,
@@ -563,16 +575,17 @@ def policy(
     """Read or set your per-tenant DNS resolver policy (``op:policy``). **Pure-HTTP, key required.**
 
     Call with **no arguments to READ** the current policy. To SET it, pass any of
-    ``default`` (``'allow'`` | ``'deny'``), ``allow`` (a list of names), ``block`` (a list of
-    names). Returns the resulting policy as a ``{key: value}`` dict either way.
+    ``default`` (``'allow'`` | ``'deny'``), ``allow`` and ``block`` (each a list of names, or one
+    name; an empty list clears the stored one). Returns the resulting policy as a
+    ``{key: value}`` dict either way.
     """
     args: dict = {}
     if default is not None:
         args["default"] = default
     if allow is not None:
-        args["allow"] = list(allow)
+        args["allow"] = _names("allow", allow)
     if block is not None:
-        args["block"] = list(block)
+        args["block"] = _names("block", block)
     recs = _control("policy", args, key=key, timeout=timeout)
     return {rec.get("key"): rec.get("value") for rec in recs if isinstance(rec, dict) and rec.get("key") is not None}
 
@@ -660,8 +673,14 @@ def identity(
 
     Allocate: ``identity('my-label'[, contact_email='you@example.com'])`` → a record with
     ``agent, address, fqdn, ptr, state``. Release (irreversible):
-    ``identity(release=True, address='<the /128>')``.
+    ``identity(release=True, address='<the /128>')``. ``address`` goes only with
+    ``release=True``, ``label`` and ``contact_email`` only without it.
     """
+    if release is not None and not isinstance(release, bool):
+        raise WhisperError("identity() takes True or False as release, so nothing was sent")
+    for field, value in {"label": label, "contact_email": contact_email}.items() if release else [("address", address)]:
+        if value is not None and str(value).strip():
+            raise WhisperError(f"identity() takes {field} only {'without' if release else 'with'} release=True, so nothing was sent")
     args: dict = {}
     if release:
         if not address or not str(address).strip():
